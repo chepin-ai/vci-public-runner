@@ -39,6 +39,7 @@ jobs:
         env:
           OBJECT_PACKAGE: ${{ secrets.OBJECT_ATLAS_PACKAGE }}
           OBJECT_REBUILD_ENTRY: ${{ secrets.OBJECT_ATLAS_ENTRY }}
+          OBJECT_EXPECTED_CHECKS: ${{ secrets.OBJECT_EXPECTED_CHECKS }}
           GH_TOKEN: ${{ secrets.AI_FULL_PAT }}
           TARGET_PRIVATE_REPO: ${{ secrets.OBJECT_ATLAS_TARGET_REPO }}
         run: |
@@ -75,9 +76,10 @@ jobs:
             exit "$rc"
           fi
           if ! python3 - <<'PY' >> /tmp/object-atlas-verification.log 2>&1
-          import json
+          import json,os
           with open('/tmp/object-atlas-result.json') as f: result=json.load(f)
-          assert result['status']=='PASS' and result['public_checks_passed']==10 and result['public_checks_failed']==0
+          expected=int(os.environ.get('OBJECT_EXPECTED_CHECKS') or '10')
+          assert result['status']=='PASS' and result['public_checks_passed']==expected and result['public_checks_failed']==0
           assert result['lean_recompiled'] is True and result['new_qpu_tasks']==0 and result['qpu_verdict']=='UNADJUDICATED'
           PY
           then
