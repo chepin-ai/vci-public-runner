@@ -14,7 +14,7 @@ concurrency:
 jobs:
   execute:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 55
     env:
       CI_OS_PAT: ${{ secrets.AI_FULL_PAT }}
       TASK_NONCE: ${{ inputs.nonce }}
@@ -137,7 +137,7 @@ jobs:
                          if entry.get('type') == 'blob'
                          and entry.get('path', '').startswith(bundle_dir + '/')
                          and entry.get('size', 0) <= 1000000]
-              if not entries or sum(entry.get('size', 0) for entry in entries) > 12000000:
+              if not entries or sum(entry.get('size', 0) for entry in entries) > 192000000:
                   raise RuntimeError('invalid_bundle_size')
               with tempfile.TemporaryDirectory() as temporary:
                   root = Path(temporary)
@@ -162,12 +162,20 @@ jobs:
                       'PIP_CACHE_DIR': str(root / 'pip-cache'),
                   }
                   Path(child_env['HOME']).mkdir()
+                  entry_timeout = config.get('entrypoint_timeout_seconds', 540)
+                  if (not isinstance(entry_timeout, int) or isinstance(entry_timeout, bool)
+                          or not 1 <= entry_timeout <= 2700):
+                      raise RuntimeError('invalid_entrypoint_timeout')
                   with private_log.open('wb') as log:
-                      completed = subprocess.run(
-                          ['bash', str(bundle / entrypoint)], cwd=bundle,
-                          env=child_env, stdout=log, stderr=subprocess.STDOUT,
-                          timeout=540, check=False,
-                      )
+                      try:
+                          completed = subprocess.run(
+                              ['bash', str(bundle / entrypoint)], cwd=bundle,
+                              env=child_env, stdout=log, stderr=subprocess.STDOUT,
+                              timeout=entry_timeout, check=False,
+                          )
+                          entrypoint_exit = completed.returncode
+                      except subprocess.TimeoutExpired:
+                          entrypoint_exit = 124
                   artifact_root = bundle / config['artifact_dir']
                   artifacts = []
                   if artifact_root.is_dir():
@@ -178,14 +186,14 @@ jobs:
                   artifacts.append(('runner-private.log', private_log.read_bytes()))
                   receipt = {
                       'schema': 1, 'public_run_id': RUN_ID,
-                      'entrypoint_exit': completed.returncode,
+                      'entrypoint_exit': entrypoint_exit,
                       'selector_sha256': wanted,
                       'source_tree': tree['sha'],
                   }
                   artifacts.append(('run-receipt.json', json.dumps(receipt, indent=2).encode()))
                   commit_sha, hashes = commit_artifacts(
                       full_name, branch, config['return_prefix'].strip('/'), artifacts)
-                  if completed.returncode != 0:
+                  if entrypoint_exit != 0:
                       raise RuntimeError('private_entrypoint_failed_artifacts_returned')
                   print(json.dumps({'status': 'PASS', 'artifacts_returned': len(artifacts)}))
 
