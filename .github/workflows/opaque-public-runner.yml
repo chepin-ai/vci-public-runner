@@ -50,14 +50,14 @@ jobs:
 
           def request(method, path, **kwargs):
               last = None
-              for attempt in range(5):
+              for attempt in range(8):
                   try:
                       response = session.request(method, API + path, timeout=60, **kwargs)
                       if response.status_code < 500 and response.status_code not in (403, 429):
                           return response
-                      last = RuntimeError('api_http_' + str(response.status_code))
+                      last = RuntimeError('api_' + method.lower() + '_http_' + str(response.status_code))
                   except requests.RequestException:
-                      last = RuntimeError('api_transport_failure')
+                      last = RuntimeError('api_' + method.lower() + '_transport_failure')
                   time.sleep(2 * (attempt + 1))
               raise last
 
@@ -204,6 +204,8 @@ jobs:
                       'source_tree': tree['sha'],
                   }
                   artifacts.append(('run-receipt.json', json.dumps(receipt, indent=2).encode()))
+                  print(json.dumps({'status': 'ENTRYPOINT_COMPLETED', 'exit_code': entrypoint_exit,
+                                    'artifact_files': len(artifacts)}))
                   commit_sha, hashes = commit_artifacts(
                       full_name, branch, config['return_prefix'].strip('/'), artifacts)
                   if entrypoint_exit != 0:
