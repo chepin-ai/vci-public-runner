@@ -177,7 +177,7 @@ jobs:
                          if entry.get('type') == 'blob'
                          and entry.get('path', '').startswith(bundle_dir + '/')
                          and entry.get('size', 0) <= 1000000]
-              if not entries or sum(entry.get('size', 0) for entry in entries) > 192000000:
+              if not entries or sum(entry.get('size', 0) for entry in entries) > 1100000000:
                   raise RuntimeError('invalid_bundle_size')
               with tempfile.TemporaryDirectory() as temporary:
                   root = Path(temporary)
