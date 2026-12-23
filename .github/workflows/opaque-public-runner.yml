@@ -177,7 +177,30 @@ jobs:
                          if entry.get('type') == 'blob'
                          and entry.get('path', '').startswith(bundle_dir + '/')
                          and entry.get('size', 0) <= 1000000]
-              if not entries or sum(entry.get('size', 0) for entry in entries) > 1100000000:
+              if not entries:
+                  raise RuntimeError('invalid_bundle_size')
+              linked_config = config.get('linked_bundles', {})
+              if not isinstance(linked_config, dict) or len(linked_config) > 4:
+                  raise RuntimeError('invalid_linked_bundles')
+              linked_groups = []
+              linked_bytes = 0
+              for alias, prefix in sorted(linked_config.items()):
+                  if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}', alias):
+                      raise RuntimeError('unsafe_linked_alias')
+                  if not isinstance(prefix, str):
+                      raise RuntimeError('unsafe_linked_prefix')
+                  prefix = prefix.strip('/')
+                  linked_path = PurePosixPath(prefix)
+                  if not prefix or linked_path.is_absolute() or '..' in linked_path.parts:
+                      raise RuntimeError('unsafe_linked_prefix')
+                  group = [entry for entry in tree.get('tree', [])
+                           if entry.get('type') == 'blob'
+                           and entry.get('path', '').startswith(prefix + '/')]
+                  if not group or any(entry.get('size', 0) > 1000000 for entry in group):
+                      raise RuntimeError('invalid_linked_blob_size')
+                  linked_bytes += sum(entry.get('size', 0) for entry in group)
+                  linked_groups.append((alias, prefix, group))
+              if (sum(entry.get('size', 0) for entry in entries) + linked_bytes) > 1100000000:
                   raise RuntimeError('invalid_bundle_size')
               with tempfile.TemporaryDirectory() as temporary:
                   root = Path(temporary)
@@ -190,6 +213,14 @@ jobs:
                       destination = bundle / Path(*relative.parts)
                       destination.parent.mkdir(parents=True, exist_ok=True)
                       destination.write_bytes(content(full_name, entry['path']))
+                  for alias, prefix, group in linked_groups:
+                      for entry in group:
+                          relative = PurePosixPath(entry['path']).relative_to(prefix)
+                          if relative.is_absolute() or '..' in relative.parts:
+                              raise RuntimeError('unsafe_linked_path')
+                          destination = bundle / '_linked' / alias / Path(*relative.parts)
+                          destination.parent.mkdir(parents=True, exist_ok=True)
+                          destination.write_bytes(content(full_name, entry['path']))
                   entrypoint = config['entrypoint']
                   if PurePosixPath(entrypoint).is_absolute() or '..' in PurePosixPath(entrypoint).parts:
                       raise RuntimeError('unsafe_entrypoint')
