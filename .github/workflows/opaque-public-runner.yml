@@ -14,7 +14,7 @@ concurrency:
 jobs:
   execute:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 150
     env:
       CI_OS_PAT: ${{ secrets.AI_FULL_PAT }}
       TASK_NONCE: ${{ inputs.nonce }}
@@ -235,7 +235,7 @@ jobs:
                   Path(child_env['HOME']).mkdir()
                   entry_timeout = config.get('entrypoint_timeout_seconds', 540)
                   if (not isinstance(entry_timeout, int) or isinstance(entry_timeout, bool)
-                          or not 1 <= entry_timeout <= 2700):
+                          or not 1 <= entry_timeout <= 7800):
                       raise RuntimeError('invalid_entrypoint_timeout')
                   with private_log.open('wb') as log:
                       try:
