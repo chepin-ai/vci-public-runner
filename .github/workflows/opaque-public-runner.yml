@@ -64,7 +64,17 @@ jobs:
           def require(method, path, **kwargs):
               response = request(method, path, **kwargs)
               if not response.ok:
-                  raise RuntimeError('api_request_failed_' + str(response.status_code))
+                  detail = ''
+                  if response.status_code == 422:
+                      try:
+                          payload = response.json()
+                          codes = [x.get('code', '') for x in payload.get('errors', []) if isinstance(x, dict)]
+                          codes = [x for x in codes if re.fullmatch(r'[a-z0-9_]+', x)]
+                          if codes:
+                              detail = '_' + codes[0]
+                      except Exception:
+                          pass
+                  raise RuntimeError('api_' + method.lower() + '_http_' + str(response.status_code) + detail)
               return response.json()
 
           def content(repo, path):
@@ -89,40 +99,57 @@ jobs:
                   page += 1
 
           def commit_artifacts(repo, branch, prefix, artifacts):
-              uploads = []
-              hashes = {}
-              for relative, data in artifacts:
-                  digest = hashlib.sha256(data).hexdigest()
-                  if re.search(rb'(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|KGAT_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,})', data):
-                      raise RuntimeError('secret_pattern_in_artifact')
-                  blob = require('POST', '/repos/' + repo + '/git/blobs', json={
-                      'content': base64.b64encode(data).decode(), 'encoding': 'base64',
-                  })
-                  uploads.append((relative, blob['sha']))
-                  hashes[relative] = digest
-              if not uploads:
+              if not artifacts:
                   raise RuntimeError('empty_artifact_set')
-              for attempt in range(6):
-                  ref = require('GET', '/repos/' + repo + '/git/ref/heads/' + branch)
-                  base_commit = ref['object']['sha']
-                  base = require('GET', '/repos/' + repo + '/git/commits/' + base_commit)
-                  tree = [{
-                      'path': str(PurePosixPath(prefix) / RUN_ID / relative),
-                      'mode': '100644', 'type': 'blob', 'sha': blob_sha,
-                  } for relative, blob_sha in uploads]
-                  new_tree = require('POST', '/repos/' + repo + '/git/trees', json={
-                      'base_tree': base['tree']['sha'], 'tree': tree,
-                  })
-                  commit = require('POST', '/repos/' + repo + '/git/commits', json={
-                      'message': 'chore: opaque public-runner receipt ' + RUN_ID,
-                      'tree': new_tree['sha'], 'parents': [base_commit],
-                  })
-                  updated = request('PATCH', '/repos/' + repo + '/git/refs/heads/' + branch,
-                                    json={'sha': commit['sha'], 'force': False})
-                  if updated.ok:
-                      return commit['sha'], hashes
-                  time.sleep(2 * (attempt + 1))
-              raise RuntimeError('fast_forward_failed_after_retries')
+              ordered = sorted(artifacts, key=lambda item: (len(item[1]), item[0]))
+              hashes = {relative: hashlib.sha256(data).hexdigest() for relative, data in ordered}
+              final_commit = None
+              batch_size = 64
+
+              def staged(stage, method, path, **kwargs):
+                  try:
+                      return require(method, path, **kwargs)
+                  except RuntimeError as error:
+                      code = str(error) if re.fullmatch(r'[a-z0-9_]+', str(error)) else 'unknown'
+                      raise RuntimeError(stage + '_' + code)
+
+              for offset in range(0, len(ordered), batch_size):
+                  uploads = []
+                  for relative, data in ordered[offset:offset + batch_size]:
+                      if re.search(rb'(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|KGAT_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,})', data):
+                          raise RuntimeError('secret_pattern_in_artifact')
+                      blob = staged('artifact_blob', 'POST', '/repos/' + repo + '/git/blobs', json={
+                          'content': base64.b64encode(data).decode(), 'encoding': 'base64',
+                      })
+                      uploads.append((relative, blob['sha']))
+                  last_status = 0
+                  for attempt in range(6):
+                      ref = staged('receipt_ref_read', 'GET', '/repos/' + repo + '/git/ref/heads/' + branch)
+                      base_commit = ref['object']['sha']
+                      base = staged('receipt_base_read', 'GET', '/repos/' + repo + '/git/commits/' + base_commit)
+                      tree = [{
+                          'path': str(PurePosixPath(prefix) / RUN_ID / relative),
+                          'mode': '100644', 'type': 'blob', 'sha': blob_sha,
+                      } for relative, blob_sha in uploads]
+                      new_tree = staged('receipt_tree', 'POST', '/repos/' + repo + '/git/trees', json={
+                          'base_tree': base['tree']['sha'], 'tree': tree,
+                      })
+                      commit = staged('receipt_commit', 'POST', '/repos/' + repo + '/git/commits', json={
+                          'message': 'chore: opaque public-runner receipt ' + RUN_ID,
+                          'tree': new_tree['sha'], 'parents': [base_commit],
+                      })
+                      updated = request('PATCH', '/repos/' + repo + '/git/refs/heads/' + branch,
+                                        json={'sha': commit['sha'], 'force': False})
+                      if updated.ok:
+                          final_commit = commit['sha']
+                          break
+                      last_status = updated.status_code
+                      time.sleep(2 * (attempt + 1))
+                  else:
+                      raise RuntimeError('receipt_ref_http_' + str(last_status) + '_after_retries')
+                  print(json.dumps({'status': 'RECEIPT_BATCH_COMMITTED',
+                                    'batch': offset // batch_size, 'files': len(uploads)}))
+              return final_commit, hashes
 
           def main():
               if not TOKEN or not NONCE:
