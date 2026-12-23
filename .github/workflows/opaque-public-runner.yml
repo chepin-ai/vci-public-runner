@@ -48,8 +48,17 @@ jobs:
           })
 
           def request(method, path, **kwargs):
-              response = session.request(method, API + path, timeout=45, **kwargs)
-              return response
+              last = None
+              for attempt in range(5):
+                  try:
+                      response = session.request(method, API + path, timeout=60, **kwargs)
+                      if response.status_code < 500 and response.status_code not in (403, 429):
+                          return response
+                      last = RuntimeError('api_http_' + str(response.status_code))
+                  except requests.RequestException:
+                      last = RuntimeError('api_transport_failure')
+                  time.sleep(2 * (attempt + 1))
+              raise last
 
           def require(method, path, **kwargs):
               response = request(method, path, **kwargs)
@@ -79,10 +88,7 @@ jobs:
                   page += 1
 
           def commit_artifacts(repo, branch, prefix, artifacts):
-              ref = require('GET', '/repos/' + repo + '/git/ref/heads/' + branch)
-              base_commit = ref['object']['sha']
-              base = require('GET', '/repos/' + repo + '/git/commits/' + base_commit)
-              tree = []
+              uploads = []
               hashes = {}
               for relative, data in artifacts:
                   digest = hashlib.sha256(data).hexdigest()
@@ -91,25 +97,31 @@ jobs:
                   blob = require('POST', '/repos/' + repo + '/git/blobs', json={
                       'content': base64.b64encode(data).decode(), 'encoding': 'base64',
                   })
-                  tree.append({
-                      'path': str(PurePosixPath(prefix) / RUN_ID / relative),
-                      'mode': '100644', 'type': 'blob', 'sha': blob['sha'],
-                  })
+                  uploads.append((relative, blob['sha']))
                   hashes[relative] = digest
-              if not tree:
+              if not uploads:
                   raise RuntimeError('empty_artifact_set')
-              new_tree = require('POST', '/repos/' + repo + '/git/trees', json={
-                  'base_tree': base['tree']['sha'], 'tree': tree,
-              })
-              commit = require('POST', '/repos/' + repo + '/git/commits', json={
-                  'message': 'chore: opaque public-runner receipt ' + RUN_ID,
-                  'tree': new_tree['sha'], 'parents': [base_commit],
-              })
-              updated = request('PATCH', '/repos/' + repo + '/git/refs/heads/' + branch,
-                                json={'sha': commit['sha'], 'force': False})
-              if not updated.ok:
-                  raise RuntimeError('fast_forward_failed')
-              return commit['sha'], hashes
+              for attempt in range(6):
+                  ref = require('GET', '/repos/' + repo + '/git/ref/heads/' + branch)
+                  base_commit = ref['object']['sha']
+                  base = require('GET', '/repos/' + repo + '/git/commits/' + base_commit)
+                  tree = [{
+                      'path': str(PurePosixPath(prefix) / RUN_ID / relative),
+                      'mode': '100644', 'type': 'blob', 'sha': blob_sha,
+                  } for relative, blob_sha in uploads]
+                  new_tree = require('POST', '/repos/' + repo + '/git/trees', json={
+                      'base_tree': base['tree']['sha'], 'tree': tree,
+                  })
+                  commit = require('POST', '/repos/' + repo + '/git/commits', json={
+                      'message': 'chore: opaque public-runner receipt ' + RUN_ID,
+                      'tree': new_tree['sha'], 'parents': [base_commit],
+                  })
+                  updated = request('PATCH', '/repos/' + repo + '/git/refs/heads/' + branch,
+                                    json={'sha': commit['sha'], 'force': False})
+                  if updated.ok:
+                      return commit['sha'], hashes
+                  time.sleep(2 * (attempt + 1))
+              raise RuntimeError('fast_forward_failed_after_retries')
 
           def main():
               if not TOKEN or not NONCE:
@@ -201,6 +213,7 @@ jobs:
               main()
           except Exception as error:
               # Do not leak repository names, private URLs, task text, or credentials.
-              print(json.dumps({'status': 'FAIL', 'error_class': type(error).__name__}))
+              code = str(error) if re.fullmatch(r'[a-z0-9_]+', str(error)) else ''
+              print(json.dumps({'status': 'FAIL', 'error_class': type(error).__name__, 'error_code': code}))
               sys.exit(1)
           PYDRIVER
