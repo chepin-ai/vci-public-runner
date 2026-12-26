@@ -169,13 +169,16 @@ jobs:
               full_name = repo['full_name']
               branch = repo['default_branch']
               bundle_dir = config['bundle_dir'].strip('/')
+              if bundle_dir == '.':
+                  bundle_dir = ''
+              bundle_prefix = bundle_dir + '/' if bundle_dir else ''
               tree = require('GET', '/repos/' + full_name + '/git/trees/' + quote(branch, safe=''),
                              params={'recursive': 1})
               if tree.get('truncated'):
                   raise RuntimeError('tree_truncated')
               entries = [entry for entry in tree.get('tree', [])
                          if entry.get('type') == 'blob'
-                         and entry.get('path', '').startswith(bundle_dir + '/')
+                         and entry.get('path', '').startswith(bundle_prefix)
                          and entry.get('size', 0) <= 1000000]
               if not entries:
                   raise RuntimeError('invalid_bundle_size')
@@ -207,7 +210,9 @@ jobs:
                   bundle = root / 'bundle'
                   bundle.mkdir()
                   for entry in entries:
-                      relative = PurePosixPath(entry['path']).relative_to(bundle_dir)
+                      relative = PurePosixPath(entry['path'])
+                      if bundle_dir:
+                          relative = relative.relative_to(bundle_dir)
                       if relative.is_absolute() or '..' in relative.parts:
                           raise RuntimeError('unsafe_bundle_path')
                       destination = bundle / Path(*relative.parts)
