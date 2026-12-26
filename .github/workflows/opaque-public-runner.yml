@@ -20,8 +20,6 @@ jobs:
     steps:
       - name: Run opaque task and return private artifacts
         run: |
-          printf '%s' '${{ inputs.nonce }}' > "$RUNNER_TEMP/ci_os_task_nonce"
-          chmod 600 "$RUNNER_TEMP/ci_os_task_nonce"
           python3 - <<'PYDRIVER'
           import base64
           import hashlib
@@ -39,9 +37,8 @@ jobs:
 
           API = 'https://api.github.com'
           TOKEN = os.environ.pop('CI_OS_PAT', '')
-          NONCE_PATH = Path(os.environ['RUNNER_TEMP']) / 'ci_os_task_nonce'
-          NONCE = NONCE_PATH.read_text()
-          NONCE_PATH.unlink()
+          EVENT = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          NONCE = EVENT.get('inputs', {}).get('nonce', '')
           RUN_ID = os.environ.get('GITHUB_RUN_ID', 'unknown')
           session = requests.Session()
           session.headers.update({
